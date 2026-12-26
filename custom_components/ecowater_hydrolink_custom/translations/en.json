@@ -1,6 +1,12 @@
 {
   "config": {
     "step": {
+      "reauth_confirm": {
+        "title": "Sign in again",
+        "data": {
+          "password": "Password"
+        }
+      },
       "user": {
         "title": "Ecowater Hydrolink Custom",
         "description": "Enter your Hydrolink login credentials to connect to your water softener.",
@@ -19,6 +25,7 @@
       "unknown": "An unexpected error occurred."
     },
     "abort": {
+      "reauth_successful": "Sign-in successful.",
       "already_configured": "This account is already configured."
     }
   },

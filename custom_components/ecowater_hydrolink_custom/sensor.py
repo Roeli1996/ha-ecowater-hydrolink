@@ -279,9 +279,7 @@ class EcoWaterSensor(CoordinatorEntity, SensorEntity):
     def native_value(self):
         """Return the current sensor value."""
         if self.coordinator.data:
-            value = self.coordinator.data.get(self._key)
-            _LOGGER.debug("Sensor %s: key=%s, value=%s", self.entity_id, self._key, value)
-            return value
+            return self.coordinator.data.get(self._key)
         _LOGGER.debug("Sensor %s: coordinator.data is None", self.entity_id)
         return None
 

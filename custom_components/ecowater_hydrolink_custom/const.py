@@ -28,6 +28,7 @@ BASE_URLS = {
 
 SCAN_INTERVAL_MINUTES = "scan_interval_minutes"
 DEFAULT_SCAN_INTERVAL = 5
+MAX_SCAN_INTERVAL = 1440
 
 # Web app origins per region (used for the Origin/Referer headers below).
 APP_URLS = {
@@ -59,3 +60,10 @@ def headers_for_region(region):
 
 
 PLATFORMS = ["sensor", "binary_sensor"]
+
+
+def valid_interval(value):
+    """Use a safe default for out-of-range legacy entries."""
+    if type(value) is int and 1 <= value <= MAX_SCAN_INTERVAL:
+        return value
+    return DEFAULT_SCAN_INTERVAL

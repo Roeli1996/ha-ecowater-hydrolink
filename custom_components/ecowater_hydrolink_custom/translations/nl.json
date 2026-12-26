@@ -1,6 +1,12 @@
 {
   "config": {
     "step": {
+      "reauth_confirm": {
+        "title": "Opnieuw aanmelden",
+        "data": {
+          "password": "Wachtwoord"
+        }
+      },
       "user": {
         "title": "Ecowater Hydrolink Custom",
         "description": "Voer je Hydrolink inloggegevens in om verbinding te maken met je waterontharder.",
@@ -19,6 +25,7 @@
       "unknown": "Er is een onverwachte fout opgetreden."
     },
     "abort": {
+      "reauth_successful": "Aanmelden gelukt.",
       "already_configured": "Dit account is al geconfigureerd."
     }
   },

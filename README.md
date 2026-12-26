@@ -56,7 +56,7 @@ If your language is not listed, the interface will fall back to English. Transla
 
 ### Manual installation
 
-1. Download the `ecowater_hydrolink_hydrolink` folder from the [latest release](https://github.com/roeli1996/ha-ecowater-hydrolink/releases).
+1. Download the `ecowater_hydrolink_custom` folder from the [latest release](https://github.com/roeli1996/ha-ecowater-hydrolink/releases).
 2. Place it in your `custom_components` directory.
 3. Restart Home Assistant.
 
@@ -69,7 +69,7 @@ The integration is fully configured via the Home Assistant user interface.
 3. Enter your login credentials (email and password of your Hydrolink account).
 4. **Select your region** (EU or US). This determines the correct API endpoint.
 5. **Select your preferred unit system** (metric or imperial).
-6. Set the desired **update interval** in minutes (default 5 minutes; 1 minute also works).
+6. Set the desired **update interval** in minutes (1–1440). The default is 5 minutes. Invalid saved intervals also use 5 minutes.
 7. Click **Submit**.
 
 After successful configuration, all sensors and binary sensors will appear automatically under one device.
@@ -119,7 +119,9 @@ The integration adds the following sensors (all grouped under one device). Units
 | `calculated_daily_use` | Total calculated water use for today | L | water | `imperial_value` / `metric_value` |
 | `water_used_in_last_regen` | Water used during the last regeneration cycle (experimental – needs verification) | L | water | – |
 
-> **Note:** Attributes containing the alternative unit only appear after the sensor has received at least one update with the new unit setting. If you change the unit system, the attributes may be empty until the next data refresh. The `calculated_daily_use` resets to zero after each update. The `water_used_in_last_regen` sensor is experimental and its accuracy depends on whether the device reports total water usage during regeneration (this has not yet been confirmed). It will display `0` until a regeneration cycle has completed after updating.
+> **Note:** Attributes containing the alternative unit only appear after the sensor has received at least one update with the new unit setting. If you change the unit system, the attributes may be empty until the next data refresh. The `water_used_in_last_regen` sensor is experimental and its accuracy depends on whether the device reports total water usage during regeneration (this has not yet been confirmed). It will display `0` until a regeneration cycle has completed after updating.
+
+The integration calculates `calculated_daily_use` from changes in the outlet meter. A missing reading gives an unknown value. Saved totals now include the device ID and unit system. Older totals without these fields start fresh once. Switching units converts both the daily total and the previous meter reading using US gallons.
 
 ## 🚨 Binary sensors
 
@@ -131,6 +133,8 @@ The integration adds the following sensors (all grouped under one device). Units
 | `error_alert` | System error | problem |
 | `alarm_beeping` | Audible alarm is active | sound |
 
+Missing or invalid alert flags appear as `unknown`. A failed refresh makes entities `unavailable`. Automations should handle both states separately from a cleared alert.
+
 ## ❓ Troubleshooting
 
 ### "No data" or sensors unavailable
@@ -138,7 +142,7 @@ The integration adds the following sensors (all grouped under one device). Units
 - Check the Home Assistant logs (**Settings → System → Logs**) for error messages containing `ecowater_hydrolink_custom`.
 
 ### Token expiration
-The integration automatically renews the token when a 401 response is received. If this fails, check your internet connection.
+After a device request returns HTTP 401, the integration signs in again and retries the refresh once. If login is rejected or the retry returns another 401, Home Assistant asks for the password for the existing account.
 
 ### Unit change does not update values immediately
 After changing the unit system in the options, the integration reloads. However, due to Home Assistant's entity state cache, the displayed values may still show the old unit for a short time. 
