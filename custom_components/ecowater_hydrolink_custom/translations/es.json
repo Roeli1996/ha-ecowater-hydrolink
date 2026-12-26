@@ -1,6 +1,12 @@
 {
   "config": {
     "step": {
+      "reauth_confirm": {
+        "title": "Volver a iniciar sesión",
+        "data": {
+          "password": "Contraseña"
+        }
+      },
       "user": {
         "title": "Ecowater Hydrolink Custom",
         "description": "Introduce tus credenciales de Hydrolink Plus para conectar tu descalcificador de agua.",
@@ -19,6 +25,7 @@
       "unknown": "Ocurrió un error inesperado."
     },
     "abort": {
+      "reauth_successful": "Sesión iniciada.",
       "already_configured": "Esta cuenta ya está configurada."
     }
   },

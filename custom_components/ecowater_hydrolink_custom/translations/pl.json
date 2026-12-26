@@ -1,6 +1,12 @@
 {
   "config": {
     "step": {
+      "reauth_confirm": {
+        "title": "Zaloguj się ponownie",
+        "data": {
+          "password": "Hasło"
+        }
+      },
       "user": {
         "title": "Ecowater Hydrolink Custom",
         "description": "Wprowadź swoje dane logowania do Hydrolink Plus, aby połączyć się ze zmiękczaczem wody.",
@@ -19,6 +25,7 @@
       "unknown": "Wystąpił nieoczekiwany błąd."
     },
     "abort": {
+      "reauth_successful": "Zalogowano pomyślnie.",
       "already_configured": "To konto jest już skonfigurowane."
     }
   },

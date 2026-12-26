@@ -1,6 +1,12 @@
 {
   "config": {
     "step": {
+      "reauth_confirm": {
+        "title": "Accedi di nuovo",
+        "data": {
+          "password": "Password"
+        }
+      },
       "user": {
         "title": "Ecowater Hydrolink Custom",
         "description": "Inserisci le tue credenziali Hydrolink Plus per connettere il tuo addolcitore d'acqua.",
@@ -19,6 +25,7 @@
       "unknown": "Si è verificato un errore imprevisto."
     },
     "abort": {
+      "reauth_successful": "Accesso riuscito.",
       "already_configured": "Questo account è già configurato."
     }
   },

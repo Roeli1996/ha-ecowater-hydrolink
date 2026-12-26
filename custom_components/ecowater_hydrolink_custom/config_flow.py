@@ -1,14 +1,12 @@
 """Config flow for Ecowater Hydrolink Custom integration."""
-import asyncio
-import logging
-
-import async_timeout
 import voluptuous as vol
-from aiohttp.client_exceptions import ClientConnectorDNSError, ClientError
 from homeassistant import config_entries
 from homeassistant.core import callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
+from .api import authenticate
 from .const import (
     DOMAIN,
     CONF_USERNAME,
@@ -21,51 +19,21 @@ from .const import (
     UNIT_OPTIONS,
     SCAN_INTERVAL_MINUTES,
     DEFAULT_SCAN_INTERVAL,
-    BASE_URLS,
-    headers_for_region,
+    MAX_SCAN_INTERVAL,
+    valid_interval,
 )
 
-_LOGGER = logging.getLogger(__name__)
+INTERVAL = vol.All(int, vol.Range(min=1, max=MAX_SCAN_INTERVAL))
 
 
 async def _validate_login(hass, region, username, password):
-    """Attempt an actual login against the Hydrolink API to verify credentials.
-
-    Returns:
-        None if the credentials are valid, otherwise an error code
-        ("invalid_auth" or "cannot_connect") matching a key under
-        config.error in strings.json.
-    """
-    session = async_get_clientsession(hass)
-    login_url = f"{BASE_URLS[region]}/auth/login"
-    payload = {"email": username, "password": password}
-
+    """Map authentication and service failures to separate form errors."""
     try:
-        async with async_timeout.timeout(20):
-            response = await session.post(
-                login_url, json=payload, headers=headers_for_region(region)
-            )
-    except (ClientConnectorDNSError, ClientError, asyncio.TimeoutError) as err:
-        _LOGGER.warning("Could not reach Hydrolink API at %s: %s", login_url, err)
-        return "cannot_connect"
-
-    if response.status == 401:
-        body = await response.text()
-        _LOGGER.debug("Hydrolink login rejected (401) during setup: %s", body)
+        await authenticate(async_get_clientsession(hass), region, username, password)
+    except ConfigEntryAuthFailed:
         return "invalid_auth"
-    if response.status != 200:
-        body = await response.text()
-        _LOGGER.warning(
-            "Unexpected status %s from Hydrolink login during setup: %s",
-            response.status, body
-        )
+    except UpdateFailed:
         return "cannot_connect"
-
-    data = await response.json()
-    if not (data.get("access_token") or data.get("token")):
-        _LOGGER.warning("Hydrolink login returned 200 but no token during setup: %s", data)
-        return "invalid_auth"
-
     return None
 
 
@@ -116,7 +84,7 @@ class EcowaterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 vol.Optional(
                     SCAN_INTERVAL_MINUTES,
                     default=user_input.get(SCAN_INTERVAL_MINUTES, DEFAULT_SCAN_INTERVAL)
-                ): int,
+                ): INTERVAL,
             }
         )
 
@@ -131,15 +99,29 @@ class EcowaterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     def async_get_options_flow(config_entry):
         return EcowaterOptionsFlowHandler(config_entry)
 
-    async def async_migrate_entry(self, hass, config_entry):
-        """Migrate old entry."""
-        _LOGGER.debug("Migrating from version %s", config_entry.version)
-        if config_entry.version == 1:
-            new_data = {**config_entry.data, CONF_REGION: REGION_EU}
-            config_entry.version = 2
-            hass.config_entries.async_update_entry(config_entry, data=new_data)
-            _LOGGER.debug("Migration to version 2 complete")
-        return True
+    async def async_step_reauth(self, entry_data):
+        """Reauthenticate the existing account in its original region."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(self, user_input=None):
+        """Only replace the password after a successful login."""
+        entry = self._get_reauth_entry()
+        errors = {}
+        if user_input is not None:
+            password = user_input[CONF_PASSWORD]
+            error = await _validate_login(
+                self.hass, entry.data[CONF_REGION], entry.data[CONF_USERNAME], password
+            )
+            if error is None:
+                return self.async_update_reload_and_abort(
+                    entry, data_updates={CONF_PASSWORD: password}
+                )
+            errors["base"] = error
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=vol.Schema({vol.Required(CONF_PASSWORD): str}),
+            errors=errors,
+        )
 
 
 class EcowaterOptionsFlowHandler(config_entries.OptionsFlow):
@@ -167,7 +149,7 @@ class EcowaterOptionsFlowHandler(config_entries.OptionsFlow):
         data_schema = vol.Schema(
             {
                 vol.Required(CONF_UNIT_SYSTEM, default=current_unit): vol.In(UNIT_OPTIONS),
-                vol.Optional(SCAN_INTERVAL_MINUTES, default=current_interval): int,
+                vol.Optional(SCAN_INTERVAL_MINUTES, default=valid_interval(current_interval)): INTERVAL,
             }
         )
 

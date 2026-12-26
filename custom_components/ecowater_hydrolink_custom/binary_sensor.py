@@ -58,11 +58,8 @@ class EcoWaterBinarySensor(CoordinatorEntity, BinarySensorEntity):
     def is_on(self):
         """Geef True als de binary sensor 'aan' is."""
         if self.coordinator.data:
-            value = self.coordinator.data.get(self._data_key, False)
-            _LOGGER.debug("Binary sensor %s: key=%s, value=%s", self.entity_id, self._data_key, value)
-            return value
-        _LOGGER.debug("Binary sensor %s: coordinator.data is None", self.entity_id)
-        return False
+            return self.coordinator.data.get(self._data_key)
+        return None
 
     @property
     def available(self):

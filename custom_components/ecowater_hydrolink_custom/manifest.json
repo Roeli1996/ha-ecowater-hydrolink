@@ -8,6 +8,6 @@
   "codeowners": ["@roeli1996"],
   "iot_class": "cloud_polling",
   "config_flow": true,
-  "requirements": ["aiohttp", "async_timeout"]
+  "requirements": []
 }
 

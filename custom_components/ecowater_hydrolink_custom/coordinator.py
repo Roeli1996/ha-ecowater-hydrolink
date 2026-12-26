@@ -5,27 +5,25 @@ It acts as the central data hub for the integration.
 """
 
 import logging
-import asyncio
 from datetime import date, timedelta
 
-import async_timeout
-from aiohttp.client_exceptions import ClientConnectorDNSError, ClientError
-
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .api import Unauthorized, authenticate, device_path, request
 from .const import (
     DOMAIN,
-    BASE_URLS,
     CONF_REGION,
     REGION_EU,
     CONF_USERNAME,
     CONF_PASSWORD,
     CONF_UNIT_SYSTEM,
     UNIT_METRIC,
-    headers_for_region,
+    valid_interval,
+    UNIT_IMPERIAL,
     SCAN_INTERVAL_MINUTES,
     DEFAULT_SCAN_INTERVAL,
 )
@@ -84,11 +82,7 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             entry.data.get(CONF_UNIT_SYSTEM),
         )
 
-        # Construct API endpoints based on selected region
-        self.base_url = BASE_URLS[self.region]
-        self.login_url = f"{self.base_url}/auth/login"
-        self.devices_list_url = f"{self.base_url}/devices?all=false&per_page=200"
-        self.device_id = None  # Will be filled after first device list fetch
+        self.device_id = None
 
         # Variables for calculated daily usage (derived from total_water_used)
         self._previous_total = None   # Last known total water value
@@ -112,6 +106,7 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             SCAN_INTERVAL_MINUTES,
             entry.data.get(SCAN_INTERVAL_MINUTES, DEFAULT_SCAN_INTERVAL)
         )
+        interval = valid_interval(interval)
         _LOGGER.debug(
             "Coordinator for region %s, unit system %s, update interval: %s minutes -> %s",
             self.region, self.unit_system, interval, timedelta(minutes=interval)
@@ -122,6 +117,7 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             hass,
             _LOGGER,
             name=DOMAIN,
+            config_entry=entry,
             update_interval=timedelta(minutes=interval)
         )
 
@@ -132,11 +128,14 @@ class EcowaterCoordinator(DataUpdateCoordinator):
     async def async_restore_daily_usage(self):
         """Reload the daily-usage accumulator saved by a previous run.
 
-        Must be awaited before the first refresh, otherwise the first poll
-        starts the day from zero again.
+        Restore after discovery so only the same device can reuse a baseline.
         """
         stored = await self._store.async_load()
-        if not stored:
+        # Untagged legacy totals have no reliable device or unit identity.
+        if not isinstance(stored, dict) or stored.get("device_id") != self.device_id:
+            return
+        unit = stored.get("unit_system")
+        if unit not in (UNIT_METRIC, UNIT_IMPERIAL):
             _LOGGER.debug("No stored daily usage found, starting fresh")
             return
 
@@ -148,6 +147,12 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             self._previous_total = (
                 float(previous_total) if previous_total is not None else None
             )
+            if unit != self.unit_system:
+                # Hydrolink reports US gallons.
+                factor = 3.785411784 if unit == UNIT_IMPERIAL else 1 / 3.785411784
+                self._daily_total *= factor
+                if self._previous_total is not None:
+                    self._previous_total *= factor
         except (TypeError, ValueError):
             # A corrupt store must not block setup; the day simply restarts.
             _LOGGER.warning("Stored daily usage unreadable, ignoring it")
@@ -156,109 +161,18 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             self._previous_total = None
             return
 
-        _LOGGER.debug(
-            "Restored daily usage: date=%s, daily_total=%s, previous_total=%s",
-            self._last_date, self._daily_total, self._previous_total
-        )
-
     def _save_daily_usage(self):
         """Queue a debounced write of the daily-usage accumulator."""
         self._store.async_delay_save(
             lambda: {
+                "device_id": self.device_id,
+                "unit_system": self.unit_system,
                 "date": self._last_date.isoformat() if self._last_date else None,
                 "daily_total": self._daily_total,
                 "previous_total": self._previous_total,
             },
             STORAGE_SAVE_DELAY,
         )
-
-    async def _async_request(self, method, url, **kwargs):
-        """Perform an HTTP request with automatic retries on DNS/network errors.
-
-        Args:
-            method: HTTP method (GET, POST, etc.)
-            url: Full URL
-            **kwargs: Additional arguments for aiohttp request
-
-        Returns:
-            aiohttp.ClientResponse on success
-
-        Raises:
-            Exception if all retries fail
-        """
-        max_retries = 2
-        for attempt in range(max_retries + 1):
-            try:
-                async with async_timeout.timeout(20):
-                    return await self.session.request(method, url, **kwargs)
-            except (ClientConnectorDNSError, ClientError, asyncio.TimeoutError) as err:
-                if attempt < max_retries:
-                    wait = 2 * (attempt + 1)
-                    _LOGGER.warning(
-                        "Error on %s %s (attempt %d/%d): %s. Retrying in %s seconds.",
-                        method, url, attempt + 1, max_retries + 1, err, wait
-                    )
-                    await asyncio.sleep(wait)
-                else:
-                    _LOGGER.error("Max retries reached for %s %s", method, url)
-                    raise
-            except Exception:
-                _LOGGER.exception("Unexpected error on %s %s", method, url)
-                raise
-
-    async def _get_token(self):
-        """Obtain a new access token from the login endpoint.
-
-        Returns:
-            str: Access token, or None if authentication failed.
-        """
-        auth_payload = {
-            "email": self.entry.data[CONF_USERNAME],
-            "password": self.entry.data[CONF_PASSWORD]
-        }
-        try:
-            response = await self._async_request(
-                "POST", self.login_url, json=auth_payload, headers=headers_for_region(self.region)
-            )
-            if response.status != 200:
-                body = await response.text()
-                _LOGGER.error(
-                    "Ecowater login failed with status %s for region %s: %s",
-                    response.status, self.region, body
-                )
-                return None
-            data = await response.json()
-            token = data.get("access_token") or data.get("token")
-            if token:
-                _LOGGER.debug("Token successfully obtained")
-            else:
-                _LOGGER.error("No token in response: %s", data)
-            return token
-        except Exception:
-            _LOGGER.exception("Authentication failed for Ecowater")
-            return None
-
-    async def _fetch_device_list(self, headers):
-        """Fetch the list of devices to obtain the device ID.
-
-        Args:
-            headers: Request headers including Authorization
-
-        Returns:
-            dict: The first device object from the list.
-
-        Raises:
-            UpdateFailed if no devices found.
-        """
-        response = await self._async_request(
-            "GET", self.devices_list_url, headers=headers
-        )
-        response.raise_for_status()
-        json_data = await response.json()
-        devices = json_data.get("data", [])
-        if not devices:
-            raise UpdateFailed("No devices found in Ecowater account")
-        return devices[0]
 
     async def _parse_device_data(self, device):
         """Extract sensor data from a device object.
@@ -272,20 +186,20 @@ class EcowaterCoordinator(DataUpdateCoordinator):
         Returns:
             dict: Mapped sensor data ready for use by sensor entities.
         """
-        props = device.get("properties", {})
-        enriched = device.get("enriched_data", {})
-        wt = enriched.get("water_treatment", {})
-        wts = wt.get("water_treatment_status", {})
-        dealership = device.get("dealership", {})
+        props = device.get("properties") or {}
+        enriched = device.get("enriched_data") or {}
+        wt = enriched.get("water_treatment") or {}
+        wts = wt.get("water_treatment_status") or {}
+        dealership = device.get("dealership") or {}
 
         # Helper to safely extract a property value (e.g., "value" field)
         def get_prop_value(key, subkey="value", default=None):
-            prop = props.get(key, {})
+            prop = props.get(key) or {}
             return prop.get(subkey, default)
 
         # Helper to safely extract the converted (metric) value
         def get_prop_converted(key, default=None):
-            prop = props.get(key, {})
+            prop = props.get(key) or {}
             return prop.get("converted_value", default)
 
         # Helper to rescale a raw API value that is reported in sub-units
@@ -301,25 +215,18 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             else:
                 return get_prop_value(prop_key, "value", default)
 
-        # Optional debug logging for key sensors
-        test_keys = [
-            "gallons_used_today", "total_outlet_water_gals", "treated_water_avail_gals",
-            "current_water_flow_gpm", "avg_salt_per_regen_lbs"
-        ]
-        for key in test_keys:
-            metric_val = get_prop_converted(key)
-            imperial_val = get_prop_value(key)
-            chosen_val = get_measurement(key)
-            _LOGGER.debug(
-                "Key %s: metric=%s, imperial=%s, chosen=%s",
-                key, metric_val, imperial_val, chosen_val
-            )
+        def alert(value):
+            if type(value) in (bool, int) and value in (0, 1):
+                return bool(value)
+            return None
+
+        regen_status = wt.get("regeneration_status")
 
         # Build the main data dictionary
         data = {
             "last_update": dt_util.now(),
             "salt_level_percent": wt.get("salt_level_percent"),
-            "salt_level_rounded": wt.get("salt_level", {}).get("salt_level_percent_rounded"),
+            "salt_level_rounded": (wt.get("salt_level") or {}).get("salt_level_percent_rounded"),
             "out_of_salt_days": get_prop_value("out_of_salt_estimate_days"),
             "low_salt_trip_days": get_prop_value("low_salt_trip_level_days"),
             "service_reminder": wts.get("service_reminder_message"),
@@ -350,11 +257,11 @@ class EcowaterCoordinator(DataUpdateCoordinator):
             "power_outages": get_prop_value("power_outage_count"),
             "dealer_name": dealership.get("name"),
             "dealer_phone": dealership.get("phone_number"),
-            "is_regenerating": wt.get("regeneration_status") != "none" if wt.get("regeneration_status") else False,
-            "salt_alert": wts.get("salt_level_alert", False),
-            "leak_alert": wts.get("flow_monitor_alert", False),
-            "error_alert": wts.get("error_code_alert", False),
-            "alarm_beeping": get_prop_value("alarm_is_beeping", default=False),
+            "is_regenerating": regen_status != "none" if regen_status else None,
+            "salt_alert": alert(wts.get("salt_level_alert")),
+            "leak_alert": alert(wts.get("flow_monitor_alert")),
+            "error_alert": alert(wts.get("error_code_alert")),
+            "alarm_beeping": alert(get_prop_value("alarm_is_beeping")),
         }
 
         # Rock removed since last regeneration – store both metric and imperial values
@@ -399,17 +306,14 @@ class EcowaterCoordinator(DataUpdateCoordinator):
                 if delta > 0:
                     self._daily_total += delta
                 elif delta < 0:
-                    _LOGGER.warning(
-                        "Negative delta detected: previous_total=%s, current_total=%s",
-                        self._previous_total, current_total
-                    )
+                    _LOGGER.warning("Water meter decreased, resetting baseline")
             # Store current total for next time
             self._previous_total = current_total
 
             self._save_daily_usage()
             data["calculated_daily_use"] = self._daily_total
         else:
-            data["calculated_daily_use"] = 0.0
+            data["calculated_daily_use"] = None
 
         # ----- Water used in the last regeneration -----
         # This calculates the amount of water consumed during the most recent regeneration cycle.
@@ -417,11 +321,10 @@ class EcowaterCoordinator(DataUpdateCoordinator):
         current_regen = data.get("is_regenerating", False)
         current_total_water = data.get("total_water_used")
 
-        if current_total_water is not None:
+        if current_total_water is not None and current_regen is not None:
             # Regeneration started: transition False -> True
             if not self._prev_regen and current_regen:
                 self._water_at_regen_start = current_total_water
-                _LOGGER.debug("Regeneration started, water total at start: %s", self._water_at_regen_start)
 
             # Regeneration ended: transition True -> False
             elif self._prev_regen and not current_regen:
@@ -429,7 +332,6 @@ class EcowaterCoordinator(DataUpdateCoordinator):
                     self._water_used_last_regen = current_total_water - self._water_at_regen_start
                     if self._water_used_last_regen < 0:
                         self._water_used_last_regen = 0.0
-                    _LOGGER.debug("Regeneration ended, water used: %s", self._water_used_last_regen)
                     self._water_at_regen_start = None
                 else:
                     _LOGGER.warning("Regeneration ended but start value missing")
@@ -444,74 +346,45 @@ class EcowaterCoordinator(DataUpdateCoordinator):
         return data
 
     async def _fetch_data(self):
-        """Internal data fetching routine.
-
-        If device ID is unknown, it first fetches the device list to obtain it.
-        Otherwise, it sends a wake‑up call to /live and then retrieves fresh data
-        from /detail-or-summary.
-
-        Returns:
-            dict: Sensor data from _parse_device_data.
-
-        Raises:
-            UpdateFailed on critical errors.
-        """
-        if not self.token:
-            self.token = await self._get_token()
-
-        if not self.token:
-            raise UpdateFailed("Could not log in to Ecowater (no token)")
-
-        headers = headers_for_region(self.region)
-        headers["Authorization"] = f"Bearer {self.token}"
-
-        try:
-            if self.device_id is None:
-                # First run: fetch device list to get the ID
-                device = await self._fetch_device_list(headers)
-                self.device_id = device.get("id")
-                _LOGGER.debug("Device ID obtained: %s", self.device_id)
-                return await self._parse_device_data(device)
-
-            # Normal scheduled update: wake up the device via /live, then fetch details
-            try:
-                live_url = f"{self.base_url}/devices/{self.device_id}/live"
-                await self._async_request("GET", live_url, headers=headers)
-                _LOGGER.debug("Wake-up call sent to device %s", self.device_id)
-            except Exception as wake_err:
-                _LOGGER.warning(
-                    "Wake-up call failed, continuing with data fetch: %s", wake_err
-                )
-
-            detail_url = f"{self.base_url}/devices/{self.device_id}/detail-or-summary"
-            response = await self._async_request("GET", detail_url, headers=headers)
-            response.raise_for_status()
-            json_data = await response.json()
-            _LOGGER.debug("Detail data received for device %s", self.device_id)
-
-            device = json_data.get("device")
-            if not device:
-                raise UpdateFailed("No device data found in detail response")
-
+        """Use the first listed device on setup, then refresh that device."""
+        if self.device_id is None:
+            result = await request(
+                self.session, self.region, "/devices?all=false&per_page=200", token=self.token
+            )
+            devices = result.get("data")
+            if not isinstance(devices, list) or not devices or not isinstance(devices[0], dict):
+                raise UpdateFailed("No valid Hydrolink device found")
+            device = devices[0]
+            device_path(device.get("id"))
+            self.device_id = str(device["id"])
+            await self.async_restore_daily_usage()
             return await self._parse_device_data(device)
 
-        except Exception as ex:
-            _LOGGER.exception("Error fetching Ecowater data")
-            raise UpdateFailed(f"Update failed: {ex}")
+        path = device_path(self.device_id)
+        try:
+            await request(self.session, self.region, path + "/live", token=self.token, wake=True)
+        except UpdateFailed:
+            _LOGGER.warning("Hydrolink wake-up failed, requesting details anyway")
+
+        result = await request(
+            self.session, self.region, path + "/detail-or-summary", token=self.token
+        )
+        device = result.get("device")
+        if not isinstance(device, dict) or device_path(device.get("id")) != path:
+            raise UpdateFailed("Missing or mismatched Hydrolink device")
+        return await self._parse_device_data(device)
 
     async def _async_update_data(self):
-        """Periodically called by the base class to refresh data.
-
-        Returns:
-            dict: The latest sensor data.
-        """
-        _LOGGER.debug("_async_update_data STARTED at %s", dt_util.now())
-        try:
-            data = await self._fetch_data()
-            _LOGGER.debug(
-                "_async_update_data successful, data keys: %s", list(data.keys())
-            )
-            return data
-        except Exception as err:
-            _LOGGER.exception("Error in _async_update_data")
-            raise UpdateFailed(f"Update failed: {err}")
+        """Retry once with a fresh token, then request user reauthentication."""
+        for attempt in range(2):
+            if not self.token:
+                self.token = await authenticate(
+                    self.session, self.region,
+                    self.entry.data[CONF_USERNAME], self.entry.data[CONF_PASSWORD],
+                )
+            try:
+                return await self._fetch_data()
+            except Unauthorized:
+                self.token = None
+                if attempt:
+                    raise ConfigEntryAuthFailed("Hydrolink token rejected") from None

@@ -1,6 +1,12 @@
 {
   "config": {
     "step": {
+      "reauth_confirm": {
+        "title": "Erneut anmelden",
+        "data": {
+          "password": "Passwort"
+        }
+      },
       "user": {
         "title": "Ecowater Hydrolink Custom",
         "description": "Geben Sie Ihre Hydrolink Plus Anmeldedaten ein, um eine Verbindung zu Ihrem Wasserenthärter herzustellen.",
@@ -19,6 +25,7 @@
       "unknown": "Ein unerwarteter Fehler ist aufgetreten."
     },
     "abort": {
+      "reauth_successful": "Anmeldung erfolgreich.",
       "already_configured": "Dieses Konto ist bereits konfiguriert."
     }
   },
